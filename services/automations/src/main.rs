@@ -1,7 +1,8 @@
 use axum::{Json, Router, extract::State, http::HeaderMap, routing::get};
 use futures_util::StreamExt;
 use home_core::{
-    ApiError, Secret, ServiceConfig, authorize, bus, config, heating_action, required, runtime,
+    ApiError, SecretString, ServiceConfig, authorize, bus, config, heating_action, load_secret,
+    required, runtime,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, postgres::PgPoolOptions};
@@ -18,8 +19,8 @@ struct Config {
 #[derive(Clone)]
 struct App {
     db: PgPool,
-    token: Secret,
-    signing: Secret,
+    token: SecretString,
+    signing: SecretString,
     config: Config,
 }
 #[derive(Serialize, sqlx::FromRow)]
@@ -69,7 +70,12 @@ async fn evaluate(app: &App, event: &bus::Envelope) -> anyhow::Result<()> {
     tx.commit().await?;
     if result.rows_affected() > 0 {
         metrics::counter!("home_heating_decisions_total", "action" => action.clone()).increment(1);
-        log::info!(room = reading.room.as_str(), action = action.as_str(), sequence = reading.sequence; "simulated heating decision");
+        tracing::info!(
+            room = reading.room.as_str(),
+            action = action.as_str(),
+            sequence = reading.sequence,
+            "simulated heating decision"
+        );
     } else {
         metrics::counter!("home_events_deduplicated_total").increment(1);
     }
@@ -120,7 +126,7 @@ async fn subscribe(app: App, stop: CancellationToken) -> anyhow::Result<()> {
                     break;
                 }
                 Err(error) => {
-                    log::error!(error:% = error; "rule failed; holding ordered delivery");
+                    tracing::error!(error = %error, "rule failed; holding ordered delivery");
                     message
                         .ack_with(async_nats::jetstream::AckKind::Progress)
                         .await
@@ -160,8 +166,8 @@ async fn main() -> anyhow::Result<()> {
     sqlx::migrate!("./migrations").run(&db).await?;
     let app = App {
         db: db.clone(),
-        token: Secret::load("HOUSE_INTERNAL_TOKEN")?,
-        signing: Secret::load("HOUSE_EVENT_SIGNING_KEY")?,
+        token: load_secret("HOUSE_INTERNAL_TOKEN")?,
+        signing: load_secret("HOUSE_EVENT_SIGNING_KEY")?,
         config: settings,
     };
     let stop = CancellationToken::new();

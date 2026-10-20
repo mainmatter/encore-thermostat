@@ -5,7 +5,8 @@ use axum::{
     routing::{get, post},
 };
 use home_core::{
-    ApiError, Reading, Secret, ServiceConfig, Telemetry, authorize, bus, config, required, runtime,
+    ApiError, Reading, SecretString, ServiceConfig, Telemetry, authorize, bus, config, load_secret,
+    required, runtime,
 };
 use redis::aio::ConnectionManager;
 use serde::Deserialize;
@@ -25,9 +26,9 @@ struct Config {
 struct App {
     db: PgPool,
     cache: ConnectionManager,
-    token: Secret,
-    signing: Secret,
-    internal: Secret,
+    token: SecretString,
+    signing: SecretString,
+    internal: SecretString,
     config: Config,
 }
 
@@ -88,7 +89,11 @@ async fn ingest(
     };
     tx.commit().await?;
     metrics::counter!("home_readings_accepted_total").increment(1);
-    log::info!(device_id = reading.device_id.as_str(), sequence = reading.sequence; "telemetry accepted");
+    tracing::info!(
+        device_id = reading.device_id.as_str(),
+        sequence = reading.sequence,
+        "telemetry accepted"
+    );
     Ok((status, Json(reading)))
 }
 
@@ -134,7 +139,7 @@ async fn publish_outbox(app: App, stop: CancellationToken) -> anyhow::Result<()>
                         .cmd("SET").arg(format!("latest:{}", event.reading.device_id)).arg(serde_json::to_string(&event.reading)?).arg("EX").arg(app.config.cache_ttl_seconds).ignore()
                         .cmd("SET").arg("last-published-sequence").arg(sequence).ignore()
                         .query_async(&mut cache).await;
-                    if let Err(error) = cached { log::warn!(error:% = error; "cache update failed after durable publish"); }
+                    if let Err(error) = cached { tracing::warn!(error = %error, "cache update failed after durable publish"); }
                     metrics::counter!("home_events_published_total").increment(1);
                     anyhow::Ok(true)
                 }.instrument(span).await
@@ -145,7 +150,7 @@ async fn publish_outbox(app: App, stop: CancellationToken) -> anyhow::Result<()>
             Ok(false) => app.config.outbox_poll_ms,
             Err(error) => {
                 metrics::counter!("home_outbox_errors_total").increment(1);
-                log::error!(error:% = error; "outbox will retry");
+                tracing::error!(error = %error, "outbox will retry");
                 1000
             }
         };
@@ -175,9 +180,9 @@ async fn main() -> anyhow::Result<()> {
     let app = App {
         db: db.clone(),
         cache: ConnectionManager::new(redis::Client::open(required("REDIS_URL")?)?).await?,
-        token: Secret::load("DEVICES_INGEST_TOKEN")?,
-        signing: Secret::load("HOUSE_EVENT_SIGNING_KEY")?,
-        internal: Secret::load("HOUSE_INTERNAL_TOKEN")?,
+        token: load_secret("DEVICES_INGEST_TOKEN")?,
+        signing: load_secret("HOUSE_EVENT_SIGNING_KEY")?,
+        internal: load_secret("HOUSE_INTERNAL_TOKEN")?,
         config: settings,
     };
     let stop = CancellationToken::new();

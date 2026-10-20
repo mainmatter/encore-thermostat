@@ -10,7 +10,6 @@ anyhow.workspace = true
 axum.workspace = true
 chrono.workspace = true
 futures-util.workspace = true
-log.workspace = true
 metrics.workspace = true
 object_store.workspace = true
 reqwest.workspace = true

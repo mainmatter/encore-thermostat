@@ -8,6 +8,7 @@ use axum::{
 };
 use chrono::{DateTime, Utc};
 use hmac::{Hmac, Mac};
+pub use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use uuid::Uuid;
@@ -26,11 +27,21 @@ pub fn config<T: serde::de::DeserializeOwned>(
     source: &str,
     override_env: &str,
 ) -> anyhow::Result<T> {
-    let text = match std::env::var(override_env) {
-        Ok(path) => std::fs::read_to_string(path)?,
-        Err(_) => source.to_owned(),
+    let file = match std::env::var(override_env) {
+        Ok(path) => ::config::File::new(&path, ::config::FileFormat::Toml),
+        Err(_) => return parse_config(source),
     };
-    Ok(toml::from_str(&text)?)
+    Ok(::config::Config::builder()
+        .add_source(file)
+        .build()?
+        .try_deserialize()?)
+}
+
+fn parse_config<T: serde::de::DeserializeOwned>(source: &str) -> anyhow::Result<T> {
+    Ok(::config::Config::builder()
+        .add_source(::config::File::from_str(source, ::config::FileFormat::Toml))
+        .build()?
+        .try_deserialize()?)
 }
 
 pub fn required(name: &str) -> anyhow::Result<String> {
@@ -40,29 +51,23 @@ pub fn required(name: &str) -> anyhow::Result<String> {
     Ok(value)
 }
 
-/// Deliberately has no Debug or Serialize implementation.
-#[derive(Clone)]
-pub struct Secret(String);
-impl Secret {
-    pub fn load(name: &str) -> anyhow::Result<Self> {
-        Ok(Self(required(name)?))
-    }
-    pub fn expose(&self) -> &str {
-        &self.0
-    }
+pub fn load_secret(name: &str) -> anyhow::Result<SecretString> {
+    Ok(SecretString::from(required(name)?))
 }
 
-pub fn authorize(headers: &axum::http::HeaderMap, secret: &Secret) -> Result<(), ApiError> {
-    let expected = format!("Bearer {}", secret.expose());
+pub fn authorize(headers: &axum::http::HeaderMap, secret: &SecretString) -> Result<(), ApiError> {
+    let expected = format!("Bearer {}", secret.expose_secret());
     let supplied = headers
         .get("authorization")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
     // Compare fixed-length MACs instead of branching on secret characters.
-    let mut mac = Hmac::<Sha256>::new_from_slice(secret.expose().as_bytes()).expect("HMAC key");
+    let mut mac =
+        Hmac::<Sha256>::new_from_slice(secret.expose_secret().as_bytes()).expect("HMAC key");
     mac.update(expected.as_bytes());
     let digest = mac.finalize().into_bytes();
-    let mut check = Hmac::<Sha256>::new_from_slice(secret.expose().as_bytes()).expect("HMAC key");
+    let mut check =
+        Hmac::<Sha256>::new_from_slice(secret.expose_secret().as_bytes()).expect("HMAC key");
     check.update(supplied.as_bytes());
     check
         .verify_slice(&digest)
@@ -80,7 +85,7 @@ impl ApiError {
 }
 impl From<anyhow::Error> for ApiError {
     fn from(error: anyhow::Error) -> Self {
-        log::error!(error:% = error; "request failed");
+        tracing::error!(error = %error, "request failed");
         Self::new(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
     }
 }
@@ -166,6 +171,6 @@ mod tests {
     }
     #[test]
     fn malformed_config_is_rejected() {
-        assert!(toml::from_str::<ServiceConfig>("name = 42").is_err());
+        assert!(parse_config::<ServiceConfig>("name = 42").is_err());
     }
 }

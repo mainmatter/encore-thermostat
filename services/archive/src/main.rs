@@ -5,7 +5,10 @@ use axum::{
     routing::{get, post},
 };
 use futures_util::TryStreamExt;
-use home_core::{ApiError, Reading, Secret, ServiceConfig, authorize, config, required, runtime};
+use home_core::{
+    ApiError, ExposeSecret, Reading, SecretString, ServiceConfig, authorize, config, load_secret,
+    required, runtime,
+};
 use object_store::{ObjectStore, aws::AmazonS3Builder, path::Path as ObjectPath};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -22,7 +25,7 @@ struct Config {
 #[derive(Clone)]
 struct App {
     store: Arc<dyn ObjectStore>,
-    token: Secret,
+    token: SecretString,
     devices_url: String,
     http: reqwest::Client,
     config: Config,
@@ -57,7 +60,7 @@ async fn capture(
 ) -> Result<(StatusCode, Json<Snapshot>), ApiError> {
     authorize(&headers, &app.token)?;
     let readings = runtime::traced(app.http.get(format!("{}/readings", app.devices_url)))
-        .bearer_auth(app.token.expose())
+        .bearer_auth(app.token.expose_secret())
         .send()
         .await
         .map_err(anyhow::Error::from)?
@@ -77,7 +80,7 @@ async fn capture(
         .await
         .map_err(storage_error)?;
     metrics::counter!("home_snapshots_created_total").increment(1);
-    log::info!(snapshot_id:% = snapshot.id, readings = snapshot.readings.len(); "snapshot archived");
+    tracing::info!(snapshot_id = %snapshot.id, readings = snapshot.readings.len(), "snapshot archived");
     Ok((StatusCode::CREATED, Json(snapshot)))
 }
 async fn list(
@@ -152,13 +155,13 @@ async fn main() -> anyhow::Result<()> {
         .with_region(&settings.region)
         .with_endpoint(&endpoint)
         .with_allow_http(endpoint.starts_with("http://"))
-        .with_access_key_id(Secret::load("ARCHIVE_S3_ACCESS_KEY")?.expose())
-        .with_secret_access_key(Secret::load("ARCHIVE_S3_SECRET_KEY")?.expose())
+        .with_access_key_id(load_secret("ARCHIVE_S3_ACCESS_KEY")?.expose_secret())
+        .with_secret_access_key(load_secret("ARCHIVE_S3_SECRET_KEY")?.expose_secret())
         .with_virtual_hosted_style_request(false)
         .build()?;
     let app = App {
         store: Arc::new(store),
-        token: Secret::load("HOUSE_INTERNAL_TOKEN")?,
+        token: load_secret("HOUSE_INTERNAL_TOKEN")?,
         devices_url: required("DEVICES_URL")?,
         http: runtime::client(),
         config: settings,

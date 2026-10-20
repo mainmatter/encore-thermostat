@@ -16,7 +16,6 @@ x-common-env: &common-env
   HOUSE_INTERNAL_TOKEN: ${HOUSE_INTERNAL_TOKEN:?Run python3 scripts/setup.py first}
   OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT-http://jaeger:4318}
   RUST_LOG: info
-  LOG_LEVEL: info
 
 services:
   postgres:

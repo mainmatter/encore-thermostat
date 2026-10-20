@@ -1,4 +1,4 @@
-use crate::{ApiError, Secret, ServiceConfig, authorize};
+use crate::{ApiError, SecretString, ServiceConfig, authorize, load_secret};
 use anyhow::Context;
 use axum::{
     Json, Router,
@@ -24,52 +24,39 @@ use tracing::{Instrument, Span};
 use tracing_opentelemetry::OpenTelemetrySpanExt;
 use tracing_subscriber::layer::SubscriberExt;
 
-struct StructuredLogger;
-impl log::Log for StructuredLogger {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.level() <= log::max_level()
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        if !self.enabled(record.metadata()) {
-            return;
+/// Keep structured JSON logs correlated with the exported OpenTelemetry trace.
+struct TraceJson;
+impl<S, N> tracing_subscriber::fmt::FormatEvent<S, N> for TraceJson
+where
+    S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
+    N: for<'a> tracing_subscriber::fmt::FormatFields<'a> + 'static,
+{
+    fn format_event(
+        &self,
+        ctx: &tracing_subscriber::fmt::FmtContext<'_, S, N>,
+        mut writer: tracing_subscriber::fmt::format::Writer<'_>,
+        event: &tracing::Event<'_>,
+    ) -> std::fmt::Result {
+        use tracing_subscriber::fmt::format::Writer;
+        let mut line = String::new();
+        tracing_subscriber::fmt::format().json().format_event(
+            ctx,
+            Writer::new(&mut line),
+            event,
+        )?;
+        let mut record: serde_json::Value =
+            serde_json::from_str(&line).map_err(|_| std::fmt::Error)?;
+        if let Some(message) = record["fields"]
+            .as_object_mut()
+            .and_then(|fields| fields.remove("message"))
+        {
+            record["message"] = message;
         }
-        struct Fields(serde_json::Map<String, serde_json::Value>);
-        impl<'kvs> log::kv::VisitSource<'kvs> for Fields {
-            fn visit_pair(
-                &mut self,
-                key: log::kv::Key<'kvs>,
-                value: log::kv::Value<'kvs>,
-            ) -> Result<(), log::kv::Error> {
-                let json = if let Some(value) = value.to_bool() {
-                    serde_json::json!(value)
-                } else if let Some(value) = value.to_i64() {
-                    serde_json::json!(value)
-                } else if let Some(value) = value.to_u64() {
-                    serde_json::json!(value)
-                } else if let Some(value) = value.to_f64() {
-                    serde_json::json!(value)
-                } else {
-                    serde_json::Value::String(value.to_string())
-                };
-                self.0.insert(key.to_string(), json);
-                Ok(())
-            }
-        }
-        let mut fields = Fields(Default::default());
-        let _ = record.key_values().visit(&mut fields);
         let context = Span::current().context();
-        eprintln!(
-            "{}",
-            serde_json::json!({
-                "timestamp": chrono::Utc::now(), "level": record.level().as_str(),
-                "target": record.target(), "message": record.args().to_string(),
-                "fields": fields.0, "trace_id": context.span().span_context().trace_id().to_string()
-            })
-        );
+        record["trace_id"] = context.span().span_context().trace_id().to_string().into();
+        writeln!(writer, "{record}")
     }
-    fn flush(&self) {}
 }
-static LOGGER: StructuredLogger = StructuredLogger;
 
 pub struct TelemetryGuard(Option<SdkTracerProvider>);
 impl TelemetryGuard {
@@ -82,12 +69,6 @@ impl TelemetryGuard {
 
 pub fn observability(service: &str) -> anyhow::Result<TelemetryGuard> {
     global::set_text_map_propagator(TraceContextPropagator::new());
-    log::set_logger(&LOGGER).map_err(|e| anyhow::anyhow!(e.to_string()))?;
-    let level = std::env::var("LOG_LEVEL")
-        .unwrap_or_else(|_| "info".into())
-        .parse()
-        .unwrap_or(log::LevelFilter::Info);
-    log::set_max_level(level);
     let provider = if std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT").is_ok_and(|v| !v.is_empty()) {
         let exporter = opentelemetry_otlp::SpanExporter::builder()
             .with_http()
@@ -108,14 +89,21 @@ pub fn observability(service: &str) -> anyhow::Result<TelemetryGuard> {
     let layer = provider
         .as_ref()
         .map(|p| tracing_opentelemetry::layer().with_tracer(p.tracer("home-stack")));
-    // Bypass tracing-log's default adapter so log crate key/value fields survive.
     let subscriber = tracing_subscriber::registry()
         .with(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
-        .with(tracing_subscriber::fmt::layer().json())
+        .with(
+            tracing_subscriber::fmt::layer()
+                .json()
+                .event_format(TraceJson)
+                .with_writer(std::io::stderr),
+        )
         .with(layer);
-    tracing::subscriber::set_global_default(subscriber).context("install tracing subscriber")?;
+    use tracing_subscriber::util::SubscriberInitExt;
+    subscriber
+        .try_init()
+        .context("install tracing subscriber")?;
     Ok(TelemetryGuard(provider))
 }
 
@@ -196,7 +184,7 @@ struct Metadata {
 #[derive(Clone)]
 struct MetaState {
     metadata: Metadata,
-    token: Secret,
+    token: SecretString,
 }
 async fn metadata(
     State(state): State<MetaState>,
@@ -245,7 +233,7 @@ pub async fn serve(
                 .into(),
             deployment: std::env::var("DEPLOYMENT_ID").unwrap_or_else(|_| "local".into()),
         },
-        token: Secret::load("HOUSE_INTERNAL_TOKEN")?,
+        token: load_secret("HOUSE_INTERNAL_TOKEN")?,
     };
     let stop_http = CancellationToken::new();
     let signal_stop = stop_http.clone();
@@ -280,7 +268,11 @@ pub async fn serve(
         )
         .layer(middleware::from_fn(instrument));
     let listener = tokio::net::TcpListener::bind(&config.bind).await?;
-    log::info!(service = config.name.as_str(), bind = config.bind.as_str(); "service ready");
+    tracing::info!(
+        service = config.name.as_str(),
+        bind = config.bind.as_str(),
+        "service ready"
+    );
     let server_stop = stop_http.clone();
     let mut server = tokio::spawn(async move {
         axum::serve(listener, router)
@@ -306,7 +298,10 @@ pub async fn serve(
             anyhow::bail!("HTTP server exited unexpectedly");
         }
     }
-    log::info!(service = config.name.as_str(); "draining requests and messages");
+    tracing::info!(
+        service = config.name.as_str(),
+        "draining requests and messages"
+    );
     let deadline = tokio::time::Instant::now() + Duration::from_secs(config.shutdown_seconds);
     let result = tokio::time::timeout_at(deadline, &mut server).await;
     workers_stop.cancel();

@@ -61,12 +61,12 @@ Host port overrides, such as `DEVICES_PORT=4001`, only change Docker's published
 | Pub/Sub | Typed, signed topic messages; durable subscription; ordered consumption | `crates/home-core/src/bus.rs`, device outbox, automation subscriber |
 | Cron | UTC schedule makes authenticated HTTP requests to the archive service | `services/scheduler/config.toml`, `src/main.rs` |
 | Redis | Logical database 0; atomic `MULTI/EXEC` cache updates; Lua rate limiting | `services/devices/src/main.rs`, `src/rate_limit.lua` |
-| Secrets | Service, shared, and global scopes enforced by explicit injection | `compose.yaml`, `Secret` in `home-core` |
+| Secrets | Service, shared, and global scopes enforced by explicit injection | `compose.yaml`, `secrecy::SecretString` via `home-core` |
 | Typed config | Deserialized and validated TOML beside each service's code | `services/*/config.toml` |
 | Metadata | Environment, package version, build revision, deployment ID, service URL | Authenticated `GET /meta`, `crates/home-core/src/runtime.rs` |
 | Testing | Fresh infrastructure, ports, credentials, and fixtures per integration test | `tests/integration.py`, `tests/fixtures/thermostat.json` |
 | Shutdown | Drain HTTP, then stop message intake and finish the current message | `runtime::serve`, SIGTERM integration test |
-| Logging | JSON logs with `log` crate key/value fields and trace IDs | `StructuredLogger`, `log::info!` / `log::error!` calls |
+| Logging | JSON logs with `tracing` event fields and trace IDs | `TraceJson`, `tracing::info!` / `tracing::error!` calls |
 | Metrics | Counters, in-flight gauge, HTTP/rule duration histograms | `/metrics`, `observability/prometheus.yml` |
 | Tracing | Custom spans with W3C parent propagation over HTTP and signed events | `runtime::traced`, `bus::Envelope`, `#[tracing::instrument]` |
 
@@ -113,11 +113,11 @@ Redis is auxiliary: a Lua script atomically increments the per-device fixed-wind
 
 ## Configuration, secrets, and metadata
 
-Each service loads its adjacent TOML into a Rust struct with unknown fields rejected. Thermostat targets, deadband, rates, TTLs, poll intervals, bucket/prefix, and cron expressions are validated at startup. Defaults are embedded at build time for portable binaries. To change a file, rebuild; to load it at runtime, mount a TOML file and set the corresponding `*_CONFIG_FILE` or `*_SERVICE_FILE` variable. These variables take **file paths**, not inline TOML.
+Each service uses the `config` crate to load its adjacent TOML into a Serde-deserialized Rust struct with unknown fields rejected. Thermostat targets, deadband, rates, TTLs, poll intervals, bucket/prefix, and cron expressions are validated at startup. Defaults are embedded at build time for portable binaries. To change a file, rebuild; to load it at runtime, mount a TOML file and set the corresponding `*_CONFIG_FILE` or `*_SERVICE_FILE` variable. These variables take **file paths**, not inline TOML.
 
 For example, mount `./my-automations.toml:/config/automations.toml:ro` and set `AUTOMATIONS_CONFIG_FILE=/config/automations.toml`. Use `services/automations/config.toml` as the schema example. The default target is 21°C; readings below 20.5°C produce `heat`, otherwise `idle`. The deadband is a lower-threshold offset, not a stateful hysteresis controller.
 
-The scheduler's six-field cron defaults to every five minutes in UTC. It makes one bounded HTTP request per tick, without overlapping its own jobs. It is a single-instance, best-effort scheduler: restarts miss elapsed ticks; multiple scheduler replicas would produce multiple snapshots. Failures are logged and counted, then the next tick runs normally. Use a durable external scheduler if catch-up or coordinated scheduling is needed.
+The `tokio-cron-scheduler` job's six-field cron defaults to every five minutes in UTC. It makes one bounded HTTP request per tick, without overlapping its own jobs. It is a single-instance, best-effort scheduler: restarts miss elapsed ticks; multiple scheduler replicas would produce multiple snapshots. Failures are logged and counted, then the next tick runs normally. Use a durable external scheduler if catch-up or coordinated scheduling is needed.
 
 | Scope | Variables | Injected into |
 | --- | --- | --- |
@@ -125,13 +125,13 @@ The scheduler's six-field cron defaults to every five minutes in UTC. It makes o
 | Shared | `HOUSE_EVENT_SIGNING_KEY` | devices + automations |
 | Global | `HOUSE_INTERNAL_TOKEN` | All four services |
 
-Compose explicitly injects secrets instead of passing the entire `.env` file into every service. `Secret` has no `Debug` or `Serialize` implementation; application logs never print secret values. Event signatures cover both the reading and its trace context. NATS and Redis also require credentials. RustFS uses generated administrative credentials for this local example; deployed services should use bucket-limited credentials. Runtime environment injection demonstrates scoping, not a managed secrets vault or user identity system.
+Compose explicitly injects secrets instead of passing the entire `.env` file into every service. Secrets use `secrecy::SecretString`: debug output is redacted, access requires `ExposeSecret`, and the wrapped value is zeroized on drop. Environment variables and copies passed to clients are outside that wrapper. Application logs never print secret values. Event signatures cover both the reading and its trace context. NATS and Redis also require credentials. RustFS uses generated administrative credentials for this local example; deployed services should use bucket-limited credentials. Runtime environment injection demonstrates scoping, not a managed secrets vault or user identity system.
 
 `GET /meta` reports `APP_ENV`, `DEPLOYMENT_ID`, the Cargo package version, and `BUILD_REVISION` embedded during the image build. Set `BUILD_REVISION` in your shell when building a named revision. Development binaries report `working-tree` when no revision was supplied.
 
 ## Observe the system
 
-The `log` crate's structured calls are encoded as JSON with a timestamp, level, target, message, key/value fields, and current trace ID. `LOG_LEVEL` controls these logs; `RUST_LOG` controls tracing events. Secrets are never included in log fields.
+Application logs and spans both use `tracing`. Events are encoded as JSON with a timestamp, level, target, message, typed fields, and current trace ID. `RUST_LOG` controls filtering for both; dependency logs emitted through `log` are bridged into the same subscriber. Secrets are never included in log fields.
 
 Prometheus examples:
 

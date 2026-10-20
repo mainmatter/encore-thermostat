@@ -1,4 +1,4 @@
-use crate::{Reading, Secret};
+use crate::{ExposeSecret, Reading, SecretString, load_secret};
 use anyhow::Context;
 use async_nats::jetstream::{self, consumer, stream};
 use hmac::{Hmac, Mac};
@@ -19,19 +19,19 @@ impl Envelope {
     fn bytes(&self) -> anyhow::Result<Vec<u8>> {
         Ok(serde_json::to_vec(&(&self.reading, &self.traceparent))?)
     }
-    pub fn sign(reading: Reading, traceparent: String, key: &Secret) -> anyhow::Result<Self> {
+    pub fn sign(reading: Reading, traceparent: String, key: &SecretString) -> anyhow::Result<Self> {
         let mut result = Self {
             reading,
             traceparent,
             signature: String::new(),
         };
-        let mut mac = Hmac::<Sha256>::new_from_slice(key.expose().as_bytes())?;
+        let mut mac = Hmac::<Sha256>::new_from_slice(key.expose_secret().as_bytes())?;
         mac.update(&result.bytes()?);
         result.signature = hex::encode(mac.finalize().into_bytes());
         Ok(result)
     }
-    pub fn verify(&self, key: &Secret) -> anyhow::Result<()> {
-        let mut mac = Hmac::<Sha256>::new_from_slice(key.expose().as_bytes())?;
+    pub fn verify(&self, key: &SecretString) -> anyhow::Result<()> {
+        let mut mac = Hmac::<Sha256>::new_from_slice(key.expose_secret().as_bytes())?;
         mac.update(&self.bytes()?);
         mac.verify_slice(&hex::decode(&self.signature)?)
             .context("invalid event signature")
@@ -41,7 +41,7 @@ impl Envelope {
 pub async fn connect() -> anyhow::Result<(async_nats::Client, jetstream::Context)> {
     let client = async_nats::ConnectOptions::with_user_and_password(
         crate::required("NATS_USERNAME")?,
-        Secret::load("NATS_PASSWORD")?.expose().to_owned(),
+        load_secret("NATS_PASSWORD")?.expose_secret().to_owned(),
     )
     .connect(crate::required("NATS_URL")?)
     .await?;
@@ -80,7 +80,7 @@ mod tests {
     #[test]
     fn signed_events_detect_tampering_and_key_mismatch() {
         // A test-only key, never an application default.
-        let key = Secret("test-signing-key".into());
+        let key = SecretString::from("test-signing-key");
         let reading = Reading {
             event_id: uuid::Uuid::new_v4(),
             sequence: 1,
@@ -91,7 +91,7 @@ mod tests {
         };
         let mut event = Envelope::sign(reading, String::new(), &key).unwrap();
         event.verify(&key).unwrap();
-        assert!(event.verify(&Secret("different".into())).is_err());
+        assert!(event.verify(&SecretString::from("different")).is_err());
         event.reading.temperature_c = 99.0;
         assert!(event.verify(&key).is_err());
     }
