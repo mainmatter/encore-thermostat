@@ -1,0 +1,2 @@
+target_temperature_c = 21.0
+deadband_c = 0.5

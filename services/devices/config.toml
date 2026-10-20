@@ -1,0 +1,4 @@
+# Typed settings; secrets and infrastructure addresses come from the environment.
+requests_per_minute = 120
+cache_ttl_seconds = 300
+outbox_poll_ms = 250

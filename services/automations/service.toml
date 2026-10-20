@@ -1,0 +1,4 @@
+name = "automations"
+bind = "0.0.0.0:3002"
+public_url = "http://localhost:3002"
+shutdown_seconds = 25

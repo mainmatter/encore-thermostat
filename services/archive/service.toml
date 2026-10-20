@@ -1,0 +1,4 @@
+name = "archive"
+bind = "0.0.0.0:3003"
+public_url = "http://localhost:3003"
+shutdown_seconds = 25
