@@ -1,15 +1,10 @@
-use crate::{ExposeSecret, Reading, SecretString, load_secret};
+use crate::{ExposeSecret, Reading, SecretString};
 use anyhow::Context;
-use async_nats::jetstream::{self, consumer, stream};
 use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 
-pub const STREAM: &str = "HOME_TELEMETRY";
-pub const TOPIC: &str = "home.telemetry";
-pub const SUBSCRIPTION: &str = "heating-rules";
-
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Envelope {
     pub reading: Reading,
     pub traceparent: String,
@@ -36,42 +31,6 @@ impl Envelope {
         mac.verify_slice(&hex::decode(&self.signature)?)
             .context("invalid event signature")
     }
-}
-
-pub async fn connect() -> anyhow::Result<(async_nats::Client, jetstream::Context)> {
-    let client = async_nats::ConnectOptions::with_user_and_password(
-        crate::required("NATS_USERNAME")?,
-        load_secret("NATS_PASSWORD")?.expose_secret().to_owned(),
-    )
-    .connect(crate::required("NATS_URL")?)
-    .await?;
-    let js = jetstream::new(client.clone());
-    js.get_or_create_stream(stream::Config {
-        name: STREAM.into(),
-        subjects: vec![TOPIC.into()],
-        max_age: std::time::Duration::from_secs(7 * 86400),
-        ..Default::default()
-    })
-    .await?;
-    Ok((client, js))
-}
-
-pub async fn subscription(js: &jetstream::Context) -> anyhow::Result<consumer::PullConsumer> {
-    Ok(js
-        .get_stream(STREAM)
-        .await?
-        .get_or_create_consumer(
-            SUBSCRIPTION,
-            consumer::pull::Config {
-                durable_name: Some(SUBSCRIPTION.into()),
-                filter_subject: TOPIC.into(),
-                ack_policy: consumer::AckPolicy::Explicit,
-                max_ack_pending: 1,
-                ack_wait: std::time::Duration::from_secs(60),
-                ..Default::default()
-            },
-        )
-        .await?)
 }
 
 #[cfg(test)]

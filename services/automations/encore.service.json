@@ -1,0 +1,12 @@
+{
+  "name": "automations",
+  "lang": "rust",
+  "api": [
+    {
+      "type": "http",
+      "prefix": "/decisions",
+      "name": "decisions",
+      "expose": true
+    }
+  ]
+}

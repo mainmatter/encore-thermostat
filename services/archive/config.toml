@@ -1,3 +1,0 @@
-bucket = "home-snapshots"
-object_prefix = "snapshots"
-region = "us-east-1"

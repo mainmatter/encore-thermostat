@@ -1,3 +1,0 @@
-# cron uses six fields: seconds minutes hours day-of-month month day-of-week.
-# Every five minutes, explicitly in UTC.
-snapshot_schedule = "0 */5 * * * *"

@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/home-core", "services/devices", "services/automations", "services/archive", "services/scheduler"]
+members = ["crates/home-core", "services/devices", "services/automations", "services/archive"]
 resolver = "2"
 
 [workspace.package]
@@ -9,34 +9,25 @@ license = "MIT"
 
 [workspace.dependencies]
 home-core = { path = "crates/home-core" }
+encore-dev = "=2.0.0-alpha.15"
+log = { version = "0.4", features = ["kv_serde"] }
+tower = { version = "0.5", features = ["util"] }
 anyhow = "1"
 axum = "0.8"
-async-nats = "0.46"
 chrono = { version = "0.4", features = ["serde"] }
-config = { version = "0.15", default-features = false, features = ["toml"] }
-futures-util = "0.3"
 hex = "0.4"
 hmac = "0.12"
-metrics = "0.24"
-metrics-exporter-prometheus = { version = "0.17", default-features = false }
-object_store = { version = "0.12", features = ["aws"] }
-opentelemetry = "0.31"
-opentelemetry_sdk = "0.31"
-opentelemetry-otlp = { version = "0.31", default-features = false, features = ["trace", "http-proto", "reqwest-blocking-client"] }
-redis = { version = "0.32", features = ["tokio-comp", "connection-manager"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 secrecy = "0.10"
 sha2 = "0.10"
-sqlx = { version = "0.8", features = ["runtime-tokio-rustls", "postgres", "uuid", "chrono"] }
 tokio = { version = "1", features = ["full"] }
-tokio-cron-scheduler = { version = "0.15", default-features = false }
 tokio-util = "0.7"
 tracing = "0.1"
-tracing-opentelemetry = "0.32"
+tracing-opentelemetry = { version = "0.30", default-features = false }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
-uuid = { version = "1", features = ["v4", "serde"] }
+uuid = { version = "1", features = ["v4", "v5", "serde"] }
 
 [profile.release]
 strip = true

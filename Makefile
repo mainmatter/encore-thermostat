@@ -1,17 +1,22 @@
-.PHONY: setup up down demo test integration check
-COMPOSE ?= docker compose
+.PHONY: setup up down demo test integration check build
+ENCORE ?= encore-alpha
 setup:
 	python3 scripts/setup.py
 up: setup
-	$(COMPOSE) --profile observability up --build --wait
+	$(ENCORE) run --ui plain
+# Stops this checkout's Encore session; it retains its database data.
 down:
-	$(COMPOSE) --profile observability down
+	$(ENCORE) stop
 demo:
 	python3 scripts/demo.py
 test:
-	cargo test --workspace --locked
+	cargo test -p home-core --locked
+	$(ENCORE) test
 integration:
-	COMPOSE_COMMAND="$(COMPOSE)" python3 tests/integration.py
+	ENCORE="$(ENCORE)" python3 tests/integration.py
 check:
 	cargo fmt --all --check
 	cargo clippy --workspace --all-targets --locked -- -D warnings
+	$(ENCORE) config validate
+build:
+	$(ENCORE) build docker --native --tag 'hearth-{name}:local'

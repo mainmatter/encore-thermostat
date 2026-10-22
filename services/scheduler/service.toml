@@ -1,4 +1,0 @@
-name = "scheduler"
-bind = "0.0.0.0:3004"
-public_url = "http://localhost:3004"
-shutdown_seconds = 25

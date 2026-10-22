@@ -8,14 +8,14 @@ license.workspace = true
 home-core.workspace = true
 anyhow.workspace = true
 axum.workspace = true
-async-nats.workspace = true
 chrono.workspace = true
-futures-util.workspace = true
-metrics.workspace = true
+encore-dev.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sqlx.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
 uuid.workspace = true
+
+[dev-dependencies]
+tower.workspace = true

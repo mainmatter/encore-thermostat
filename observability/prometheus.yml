@@ -1,6 +1,0 @@
-global:
-  scrape_interval: 5s
-scrape_configs:
-  - job_name: hearth
-    static_configs:
-      - targets: [devices:3001, automations:3002, archive:3003, scheduler:3004]

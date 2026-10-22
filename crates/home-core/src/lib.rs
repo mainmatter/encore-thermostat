@@ -13,47 +13,30 @@ use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use uuid::Uuid;
 
-/// These service files are part of the sample's runtime, not framework magic.
-#[derive(Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ServiceConfig {
-    pub name: String,
-    pub bind: String,
-    pub public_url: String,
-    pub shutdown_seconds: u64,
+/// Secret storage whose bytes are cleared when the final snapshot is dropped.
+#[derive(Clone)]
+pub struct ProtectedSecret(SecretString);
+impl encore::secrets::SecretValue for ProtectedSecret {
+    fn from_bytes(bytes: &[u8]) -> Result<Self, encore::Error> {
+        let value = std::str::from_utf8(bytes)
+            .map_err(|_| encore::Error::internal("secret is not UTF-8"))?;
+        if value.trim().is_empty() {
+            return Err(encore::Error::internal("secret must not be empty"));
+        }
+        Ok(Self(SecretString::from(value)))
+    }
+}
+impl ProtectedSecret {
+    pub fn expose(&self) -> &SecretString {
+        &self.0
+    }
 }
 
-pub fn config<T: serde::de::DeserializeOwned>(
-    source: &str,
-    override_env: &str,
-) -> anyhow::Result<T> {
-    let file = match std::env::var(override_env) {
-        Ok(path) => ::config::File::new(&path, ::config::FileFormat::Toml),
-        Err(_) => return parse_config(source),
-    };
-    Ok(::config::Config::builder()
-        .add_source(file)
-        .build()?
-        .try_deserialize()?)
-}
-
-fn parse_config<T: serde::de::DeserializeOwned>(source: &str) -> anyhow::Result<T> {
-    Ok(::config::Config::builder()
-        .add_source(::config::File::from_str(source, ::config::FileFormat::Toml))
-        .build()?
-        .try_deserialize()?)
-}
-
-pub fn required(name: &str) -> anyhow::Result<String> {
-    let value =
-        std::env::var(name).map_err(|_| anyhow::anyhow!("missing environment variable {name}"))?;
-    anyhow::ensure!(!value.trim().is_empty(), "{name} must not be empty");
-    Ok(value)
-}
-
-pub fn load_secret(name: &str) -> anyhow::Result<SecretString> {
-    Ok(SecretString::from(required(name)?))
-}
+/// Shared credentials are declared once; service-local reads record each consumer.
+pub static INTERNAL_TOKEN: encore::secrets::SharedSecret<ProtectedSecret> =
+    encore::secrets::SharedSecret::new("HouseInternalToken");
+pub static SIGNING_KEY: encore::secrets::SharedSecret<ProtectedSecret> =
+    encore::secrets::SharedSecret::new("HouseEventSigningKey");
 
 pub fn authorize(headers: &axum::http::HeaderMap, secret: &SecretString) -> Result<(), ApiError> {
     let expected = format!("Bearer {}", secret.expose_secret());
@@ -74,7 +57,14 @@ pub fn authorize(headers: &axum::http::HeaderMap, secret: &SecretString) -> Resu
         .map_err(|_| ApiError::new(StatusCode::UNAUTHORIZED, "invalid bearer token"))
 }
 
+#[derive(Debug)]
 pub struct ApiError(StatusCode, String);
+impl std::fmt::Display for ApiError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.0, self.1)
+    }
+}
+impl std::error::Error for ApiError {}
 impl ApiError {
     pub fn new(status: StatusCode, message: impl Into<String>) -> Self {
         Self(status, message.into())
@@ -89,8 +79,8 @@ impl From<anyhow::Error> for ApiError {
         Self::new(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
     }
 }
-impl From<sqlx::Error> for ApiError {
-    fn from(error: sqlx::Error) -> Self {
+impl From<encore::Error> for ApiError {
+    fn from(error: encore::Error) -> Self {
         anyhow::Error::from(error).into()
     }
 }
@@ -100,7 +90,7 @@ impl IntoResponse for ApiError {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Reading {
     pub event_id: Uuid,
     pub sequence: i64,
@@ -168,9 +158,5 @@ mod tests {
             temperature_c: f64::NAN,
         };
         assert!(reading.validate().is_err());
-    }
-    #[test]
-    fn malformed_config_is_rejected() {
-        assert!(parse_config::<ServiceConfig>("name = 42").is_err());
     }
 }

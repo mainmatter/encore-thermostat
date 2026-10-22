@@ -1,18 +1,31 @@
 name: Check
 on: [push, pull_request]
 jobs:
-  rust:
+  check:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - uses: Swatinem/rust-cache@v2
-      - run: make check test
-  integrations:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: python3 tests/integration.py
-        timeout-minutes: 30
+      - name: Install the pinned Encore Rust alpha bundle
+        shell: bash
+        run: |
+          bundle="$RUNNER_TEMP/encore-alpha"
+          mkdir -p "$bundle" "$RUNNER_TEMP/encore-bin"
+          curl --fail --location --retry 3 \
+            https://d2f391esomvqpi.cloudfront.net/v2/v2.0.0-alpha.15/encore-x86_64-unknown-linux-gnu.tar.gz \
+            --output "$RUNNER_TEMP/encore.tar.gz"
+          echo "696d983258c19396cbb0220cc57741cd48b4effcfb80eab91aa8c192d9335def  $RUNNER_TEMP/encore.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/encore.tar.gz" -C "$bundle"
+          executable=$(find "$bundle" -type f -path '*/bin/encore' -print -quit)
+          test -n "$executable"
+          ln -s "$executable" "$RUNNER_TEMP/encore-bin/encore-alpha"
+          echo "$RUNNER_TEMP/encore-bin" >> "$GITHUB_PATH"
+      - run: make setup check test
+      - run: make integration
