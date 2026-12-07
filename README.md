@@ -2,6 +2,11 @@
 
 Send a thermostat reading, watch a heating rule make a **simulated** decision, and archive a snapshot of your home. Four standalone Rust services demonstrate real Postgres, S3-compatible storage, NATS JetStream, Redis, scheduled HTTP requests, and OpenTelemetry. No hardware or cloud account is required.
 
+> [!NOTE]
+> This project has been built by [Mainmatter](https://mainmatter.com/rust-consulting/).\
+> Check out our [landing page](https://mainmatter.com/rust-consulting/) if you're looking for Rust consulting or
+> training!
+
 ## Start the stack
 
 Prerequisites: Docker with Compose v2 and Python 3. Rust is only needed when developing outside the containers. Start your Docker engine first.
@@ -172,3 +177,8 @@ For native Rust development, start the infrastructure containers and supply the 
 SIGINT/SIGTERM stops HTTP acceptance first and lets active requests finish. Workers then stop taking new work and complete the current publish/message/request. A shared 25-second deadline bounds draining; Compose allows 35 seconds before forced termination. Trace exporters flush at shutdown. Outbox rows and unacknowledged broker messages survive restarts.
 
 `/healthz` is process liveness, not a continuous dependency probe. A background worker that exits makes its service fail rather than leaving an apparently functional API indefinitely. Requests and broker operations can still fail during an infrastructure outage; durable state supports recovery after restarting services. The local images, single-node data stores, in-memory observability backends, shared internal token, and best-effort cron are demonstration choices, not a high-availability deployment.
+
+# License
+
+Copyright © 2024- Mainmatter GmbH (https://mainmatter.com), released under the
+[Attribution-NonCommercial 4.0 International license](https://creativecommons.org/licenses/by-nc/4.0/).
